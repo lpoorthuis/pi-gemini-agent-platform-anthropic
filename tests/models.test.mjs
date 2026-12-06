@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { InMemoryCredentialStore, InMemoryModelsStore } from "@earendil-works/pi-ai";
+import {
+  getSupportedThinkingLevels,
+  InMemoryCredentialStore,
+  InMemoryModelsStore,
+} from "@earendil-works/pi-ai";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { load, okStream, providerId } from "./helpers.mjs";
@@ -83,6 +87,44 @@ test("persisted catalogs using the legacy API identity still restore remote-only
   assert.ok(restored);
   assert.equal(restored.api, undefined, "the restored model inherits the provider's native API");
   assert.equal(provider.api, "anthropic-messages");
+});
+
+test("persisted snapshot from an older pi release prefers bundled thinking settings while preserving remote-only models", async () => {
+  const bundled = getBuiltinModels("anthropic");
+  // Prefer claude-opus-5 when the installed pi supports "off" (pi 1.8.0+), falling back to
+  // claude-sonnet-5 on older pi checkouts where claude-opus-5 still disables "off".
+  const current =
+    bundled.find((m) => m.id === "claude-opus-5" && getSupportedThinkingLevels(m).includes("off")) ??
+    bundled.find((m) => m.id === "claude-sonnet-5");
+  assert.ok(current);
+  assert.ok(getSupportedThinkingLevels(current).includes("off"));
+
+  const modelsStore = new InMemoryModelsStore();
+  const stale = {
+    ...current,
+    provider: providerId,
+    api: "anthropic-messages",
+    baseUrl: "https://aiplatform.googleapis.com",
+    thinkingLevelMap: { ...current.thinkingLevelMap, off: null },
+  };
+  const remoteOnly = {
+    ...futureModel(),
+    provider: providerId,
+    api: "anthropic-messages",
+    baseUrl: "https://aiplatform.googleapis.com",
+  };
+  await modelsStore.write(providerId, { models: [stale, remoteOnly], checkedAt: 1 });
+
+  const { provider } = load();
+  const runtime = await createRuntime(modelsStore);
+  runtime.registerProvider(providerId, provider);
+  await runtime.refresh({ providers: [providerId], allowNetwork: false });
+
+  const restored = runtime.getModel(providerId, current.id);
+  assert.ok(restored);
+  assert.deepEqual(restored.thinkingLevelMap, current.thinkingLevelMap);
+  assert.ok(getSupportedThinkingLevels(restored).includes("off"));
+  assert.ok(runtime.getModel(providerId, remoteOnly.id));
 });
 
 test("using the native API identity does not reroute the built-in Anthropic provider", async (t) => {

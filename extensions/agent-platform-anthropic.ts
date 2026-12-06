@@ -399,34 +399,37 @@ function mergeById<T extends ProviderModelConfig>(bundled: T[], source: T[]): T[
 
 export default function (pi: ExtensionAPI) {
   const bundledModels = projectAnthropicModels(getBuiltinModels("anthropic"));
+  const bundledIds = new Set(bundledModels.map((model) => model.id));
   // Captured in session_start; refreshModels cannot reach the registry on its own.
   let modelRegistry: ModelRegistry | undefined;
 
-  /** Source priority: pi's live catalog, then our persisted projection, then the bundled list. */
+  /** Source priority: pi's live catalog, then the bundled list, then stored-only persisted models. */
   async function refreshModels(context: RefreshModelsContext): Promise<ProviderModelConfig[]> {
     if (context.signal.aborted) return bundledModels;
     const live = projectAnthropicModels(modelRegistry?.getProvider("anthropic")?.getModels() ?? []);
     if (live.length > 0) {
-      const models = mergeById(bundledModels, live).map((model): Model<Api> => ({
+      const merged = mergeById(bundledModels, live);
+      const models = merged.map((model): Model<Api> => ({
         ...model,
         provider: PROVIDER_ID,
         api: PROVIDER_API,
         baseUrl: PROVIDER_BASE_URL,
       }));
       await context.publish({ persist: { models, checkedAt: Date.now() } });
-      return mergeById(bundledModels, live);
+      return merged;
     }
-    const stored = (context.stored?.models ?? [])
+    const storedOnly = (context.stored?.models ?? [])
       .filter(
         (model) =>
           model.provider === PROVIDER_ID &&
-          (model.api === PROVIDER_API || model.api === LEGACY_PROVIDER_API),
+          (model.api === PROVIDER_API || model.api === LEGACY_PROVIDER_API) &&
+          !bundledIds.has(model.id),
       )
       .map(
         ({ provider: _provider, api: _api, baseUrl: _baseUrl, headers: _headers, ...model }) =>
           model,
       );
-    return mergeById(bundledModels, stored);
+    return mergeById(bundledModels, storedOnly);
   }
 
   pi.registerProvider(PROVIDER_ID, {
