@@ -268,11 +268,20 @@ function publisherModelId(modelId: string): string {
  * Wraps fetch for the Anthropic SDK: Agent Platform takes the model in the URL, the API
  * version in the body, and a Google OAuth bearer token instead of `x-api-key`.
  */
-function agentPlatformFetch(auth: RequestAuth, baseFetch: typeof fetch): typeof fetch {
+function agentPlatformFetch(
+  auth: RequestAuth,
+  baseFetch: typeof fetch,
+  model: Model<Api>,
+  onResponse?: SimpleStreamOptions["onResponse"],
+): typeof fetch {
   return async (_input, init) => {
     if (typeof init?.body !== "string") throw new Error("Unexpected Anthropic request body.");
-    const { model, messages, ...body }: Record<string, unknown> = JSON.parse(init.body);
-    if (!nonEmptyString(model)) throw new Error("Anthropic request has no model.");
+    const {
+      model: requestModel,
+      messages,
+      ...body
+    }: Record<string, unknown> = JSON.parse(init.body);
+    if (!nonEmptyString(requestModel)) throw new Error("Anthropic request has no model.");
 
     const headers = new Headers(init.headers);
     headers.delete("x-api-key");
@@ -290,14 +299,21 @@ function agentPlatformFetch(auth: RequestAuth, baseFetch: typeof fetch): typeof 
     };
 
     const locations = LOCATIONS[auth.location];
-    const path = `publishers/anthropic/models/${encodeURIComponent(publisherModelId(model))}:streamRawPredict`;
+    const path = `publishers/anthropic/models/${encodeURIComponent(publisherModelId(requestModel))}:streamRawPredict`;
     for (let i = 0; ; i++) {
       const location = locations[i];
       const url = `https://${endpointHost(location)}/v1/projects/${auth.projectId}/locations/${location}/${path}`;
       const response = await baseFetch(url, request);
       const canFallBack = response.status === 404 || response.status === 429;
       if (!canFallBack || i === locations.length - 1) return response;
-      await response.body?.cancel();
+      try {
+        await onResponse?.(
+          { status: response.status, headers: Object.fromEntries(response.headers.entries()) },
+          model,
+        );
+      } finally {
+        await response.body?.cancel();
+      }
     }
   };
 }
@@ -328,7 +344,12 @@ function streamSimple(
   return anthropic.streamSimple(nativeModel, nativeContext, {
     ...options,
     apiKey: auth.accessToken,
-    fetch: agentPlatformFetch(auth, options?.fetch ?? globalThis.fetch),
+    fetch: agentPlatformFetch(
+      auth,
+      options?.fetch ?? globalThis.fetch,
+      nativeModel,
+      options?.onResponse,
+    ),
   });
 }
 

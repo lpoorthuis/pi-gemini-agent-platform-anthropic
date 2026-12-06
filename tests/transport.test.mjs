@@ -95,11 +95,24 @@ test("dated model IDs use the publisher @date form", async (t) => {
 
 test("falls back from multi-region to regional on 404 and 429, then surfaces the error", async (t) => {
   const { provider } = load();
-  let requests = capture(t, (n) => (n === 1 ? new Response("quota", { status: 429 }) : okStream()));
-  assert.equal((await send(provider, "claude-opus-5")).stopReason, "stop");
+  const responses = [];
+  let requests = capture(t, (n) =>
+    n === 1 ? new Response("quota", { status: 429, headers: { "Retry-After": "12" } }) : okStream(),
+  );
+  assert.equal(
+    (await send(provider, "claude-opus-5", {
+      onResponse: (response, model) => {
+        responses.push({ response, model });
+      },
+    })).stopReason,
+    "stop",
+  );
   assert.deepEqual(requests.map((r) => new URL(r.url).host), [
     "aiplatform.eu.rep.googleapis.com", "europe-west1-aiplatform.googleapis.com",
   ]);
+  assert.deepEqual(responses.map(({ response }) => response.status), [429, 200]);
+  assert.equal(responses[0].response.headers["retry-after"], "12");
+  assert.equal(responses[0].model.api, "anthropic-messages");
 
   t.mock.restoreAll();
   requests = capture(t, () => new Response("not found", { status: 404 }));
